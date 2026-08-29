@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useEffect, useState } from "react";
 import { animate, motion, useDragControls, useMotionValue, useReducedMotion } from "framer-motion";
 import { ShieldCheck } from "lucide-react";
@@ -7,8 +8,15 @@ import { ShieldCheck } from "lucide-react";
 import { LanguageToggle } from "@/components/i18n/language-toggle";
 import { useI18n } from "@/components/i18n/language-provider";
 import { LampPanel } from "@/components/auth/lamp-panel";
-import { LoginForm } from "@/components/auth/login-form";
 import { Card, CardContent } from "@/components/shared/card";
+
+const LoginForm = dynamic(
+  () => import("@/components/auth/login-form").then((module) => module.LoginForm),
+  {
+    ssr: false,
+    loading: () => <div aria-hidden className="min-h-72" />,
+  },
+);
 
 export function LoginExperience({ supportEmail }: { supportEmail: string }) {
   const [revealed, setRevealed] = useState(false);

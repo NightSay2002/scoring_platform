@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { cookies } from "next/headers";
 
 import { LanguageProvider } from "@/components/i18n/language-provider";
+import { ScrollToTopButton } from "@/components/shared/scroll-to-top-button";
 import { LOCALE_COOKIE_NAME, normalizeLocale } from "@/lib/i18n";
 
 import "./globals.css";
@@ -22,7 +23,10 @@ export default async function RootLayout({
   return (
     <html lang={locale === "zh" ? "zh-Hant" : "en"} suppressHydrationWarning>
       <body suppressHydrationWarning>
-        <LanguageProvider initialLocale={locale}>{children}</LanguageProvider>
+        <LanguageProvider initialLocale={locale}>
+          {children}
+          <ScrollToTopButton />
+        </LanguageProvider>
       </body>
     </html>
   );

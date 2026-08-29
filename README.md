@@ -36,6 +36,16 @@ Internal scoring and operations web app for technology competitions, with separa
   - per-judge score cards
   - criterion-level score breakdown and comments
 - CSV export endpoints for results/comments
+- Approved Works judge-abstention management:
+  - Admin can select any Chief Judge or Judge, select a competition, and manage per-team abstentions
+  - applying an abstention requires confirmation and permanently deletes that judge's existing score, score details, and comments for the team
+  - reopening restores the judge to that team's expected scoring count
+
+### Chief Judge
+
+- Can use the Approved Works abstention management panel for Judge accounts
+- Cannot manage Admin or other Chief Judge accounts
+- Uses the same score-deletion confirmation and recalculation rules as Admin
 
 ### Judge
 
@@ -49,6 +59,12 @@ Internal scoring and operations web app for technology competitions, with separa
   - edit-after-submit behavior from admin setting
 - Navigation between previous/next team
 - Completion progress indicators
+- Per-team conflict-of-interest abstention from Approved Works
+  - requires confirmation before applying
+  - deletes that judge's existing draft/submitted score and comments
+  - removes that judge from the team's expected count, pending list, average, progress, ranking, and result export calculations
+  - can be cancelled by the judge, including when Admin or Chief Judge applied the abstention on the judge's behalf, to restore the judge to the team's expected scoring count
+  - abstention and reopening remain available after the scoring deadline; creating or editing scores remains closed
 
 ### Team
 
@@ -61,7 +77,8 @@ Internal scoring and operations web app for technology competitions, with separa
 
 - English/Chinese language toggle
 - Role-based protected navigation and route middleware
-- Judge score card blocks support horizontal drag/scroll and detail modal
+- Global back-to-top button appears in the lower-right corner after scrolling
+- Judge score card blocks support horizontal drag/scroll and a viewport-bounded, vertically scrollable detail modal
 - Score-card color gradient reflects low/mid/high score bands
 
 ## SQLite Concurrency Protection
@@ -150,6 +167,7 @@ middleware.ts
 - `Team`
 - `TeamAssignment` (legacy per-team assignments)
 - `CategoryAssignment` (award-category judge assignments)
+- `JudgeTeamAbstention` (per-team judge conflict-of-interest exclusions)
 - `Score`
 - `ScoreItem`
 - `Settings`
@@ -192,11 +210,11 @@ Demo credentials:
 
 ```bash
 npm install
-npm run db:setup
-npm run dev -- -p 9747
+DATABASE_URL=file:./dev.db npm run db:setup
+DATABASE_URL=file:./dev.db npm run dev -- -p 9747
 ```
 
-Open [http://localhost:3000](http://localhost:3000).
+Open [http://localhost:9747](http://localhost:9747).
 
 ## Available Scripts
 
@@ -208,13 +226,14 @@ Open [http://localhost:3000](http://localhost:3000).
 - `npm run db:generate`
 - `npm run db:seed`
 - `npm run db:migrate:category-assignments` (idempotent production migration; also converts legacy team assignments)
+- `npm run db:migrate:judge-team-abstentions` (idempotent conflict-of-interest abstention migration)
 - `npm run db:push` (alias to `db:setup`)
 
 ## Notes / Constraints
 
-- Default local MVP uses SQLite (`DATABASE_URL=file:./prisma/dev.db`).
+- Default local MVP uses SQLite (`DATABASE_URL=file:./dev.db`, resolved relative to `prisma/schema.prisma`).
 - Runtime uploads are stored under `runtime-uploads/` and served through authenticated `/uploads/...` routes. Keep this directory persistent across deployments.
 - Set `SUPPORT_EMAIL` to the address used by the login page's forgot-password link.
+- The login form mounts after initial hydration to prevent password-manager or security browser extensions from causing DOM hydration mismatches.
 - If Prisma client generation fails on Windows with `EPERM` for query engine rename, ensure no process is holding `node_modules/.prisma/client/*` and rerun `npm run db:generate`.
 - CSV export is implemented; XLSX export is not included yet.
-rm -rf .nextnpm run dev -- -p 9747

@@ -54,6 +54,7 @@ model User {
   ownedTeams   Team[]           @relation("TeamOwner")
   approvedTeams Team[]          @relation("TeamApprover")
   competitionScorers CompetitionScorer[]
+  teamAbstentions JudgeTeamAbstention[]
 }
 
 model Team {
@@ -89,6 +90,7 @@ model Team {
   updatedAt          DateTime         @updatedAt
   assignments        TeamAssignment[]
   scores             Score[]
+  judgeAbstentions   JudgeTeamAbstention[]
   category           Category?        @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   ownerUser          User?            @relation("TeamOwner", fields: [ownerUserId], references: [id], onDelete: SetNull)
   approvedBy         User?            @relation("TeamApprover", fields: [approvedById], references: [id], onDelete: SetNull)
@@ -170,6 +172,17 @@ model CategoryAssignment {
   judge      User     @relation(fields: [judgeId], references: [id], onDelete: Cascade)
 
   @@unique([categoryId, judgeId])
+}
+
+model JudgeTeamAbstention {
+  id        String   @id @default(cuid())
+  teamId    String
+  judgeId   String
+  createdAt DateTime @default(now())
+  team      Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  judge     User     @relation(fields: [judgeId], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, judgeId])
 }
 
 model Criterion {

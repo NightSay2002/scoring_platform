@@ -109,6 +109,15 @@ CREATE TABLE "CategoryAssignment" (
     CONSTRAINT "CategoryAssignment_judgeId_fkey" FOREIGN KEY ("judgeId") REFERENCES "User" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
 
+CREATE TABLE "JudgeTeamAbstention" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "teamId" TEXT NOT NULL,
+    "judgeId" TEXT NOT NULL,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "JudgeTeamAbstention_teamId_fkey" FOREIGN KEY ("teamId") REFERENCES "Team" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT "JudgeTeamAbstention_judgeId_fkey" FOREIGN KEY ("judgeId") REFERENCES "User" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+);
+
 CREATE TABLE "Criterion" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "categoryId" TEXT NOT NULL,
@@ -215,6 +224,7 @@ CREATE UNIQUE INDEX "Category_competitionId_name_key" ON "Category"("competition
 CREATE UNIQUE INDEX "Team_teamCode_key" ON "Team"("teamCode");
 CREATE UNIQUE INDEX "TeamAssignment_teamId_judgeId_key" ON "TeamAssignment"("teamId", "judgeId");
 CREATE UNIQUE INDEX "CategoryAssignment_categoryId_judgeId_key" ON "CategoryAssignment"("categoryId", "judgeId");
+CREATE UNIQUE INDEX "JudgeTeamAbstention_teamId_judgeId_key" ON "JudgeTeamAbstention"("teamId", "judgeId");
 CREATE UNIQUE INDEX "Criterion_categoryId_name_key" ON "Criterion"("categoryId", "name");
 CREATE UNIQUE INDEX "CriterionSubItem_criterionId_name_key" ON "CriterionSubItem"("criterionId", "name");
 CREATE UNIQUE INDEX "Score_teamId_judgeId_key" ON "Score"("teamId", "judgeId");

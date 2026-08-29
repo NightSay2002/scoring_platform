@@ -142,22 +142,25 @@ export function JudgeScoreCards({
 
       {selectedJudge ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto overscroll-contain bg-slate-950/45 p-4"
           onClick={() => setSelectedJudge(null)}
         >
           <div
-            className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white shadow-2xl"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="judge-score-details-title"
+            className="flex max-h-[calc(100dvh-2rem)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
             onClick={(event) => event.stopPropagation()}
           >
-            <div className="flex flex-col items-start justify-between gap-2 border-b border-slate-200 px-4 py-4 sm:flex-row sm:items-center sm:px-5">
-              <h3 className="text-base font-semibold text-slate-900">
+            <div className="flex shrink-0 flex-col items-start justify-between gap-2 border-b border-slate-200 px-4 py-4 sm:flex-row sm:items-center sm:px-5">
+              <h3 id="judge-score-details-title" className="text-base font-semibold text-slate-900">
                 {labels.detailsTitle}: {selectedJudge.judgeName}
               </h3>
               <Button variant="outline" size="sm" onClick={() => setSelectedJudge(null)}>
                 {labels.close}
               </Button>
             </div>
-            <div className="space-y-4 px-5 py-4 text-sm text-slate-700">
+            <div className="min-h-0 flex-1 touch-pan-y space-y-4 overflow-y-auto overscroll-contain px-5 py-4 text-sm text-slate-700 [scrollbar-width:thin]">
               <div className="grid gap-3 rounded-xl bg-slate-50 p-3 md:grid-cols-2">
                 <p>
                   <span className="font-semibold text-slate-900">{labels.judge}: </span>

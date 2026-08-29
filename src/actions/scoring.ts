@@ -1,6 +1,6 @@
 "use server";
 
-import { Prisma, Role, ScoreStatus } from "@prisma/client";
+import { ApprovalStatus, Prisma, Role, ScoreStatus } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
@@ -29,6 +29,15 @@ const scorePayloadSchema = z.object({
         .optional(),
     }),
   ),
+});
+
+const abstentionPayloadSchema = z.object({
+  teamId: z.string().min(1),
+  abstain: z.boolean(),
+});
+
+const managedAbstentionPayloadSchema = abstentionPayloadSchema.extend({
+  judgeId: z.string().min(1),
 });
 
 function getScaledCriterionScore(
@@ -88,6 +97,31 @@ async function requireScorer() {
   return user;
 }
 
+async function requireAbstentionManager() {
+  const session = await auth();
+
+  if (!session?.user || (session.user.role !== Role.ADMIN && session.user.role !== Role.CHIEF_JUDGE)) {
+    throw new Error("Unauthorized");
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { id: session.user.id },
+    select: { id: true, role: true, active: true },
+  });
+
+  if (!user?.active || (user.role !== Role.ADMIN && user.role !== Role.CHIEF_JUDGE)) {
+    throw new Error("Unauthorized");
+  }
+
+  return user;
+}
+
+function canManageJudgeAbstention(managerRole: Role, judgeRole: Role) {
+  return managerRole === Role.ADMIN
+    ? judgeRole === Role.CHIEF_JUDGE || judgeRole === Role.JUDGE
+    : managerRole === Role.CHIEF_JUDGE && judgeRole === Role.JUDGE;
+}
+
 async function saveScore(payload: z.infer<typeof scorePayloadSchema>, status: ScoreStatus) {
   const scorer = await requireScorer();
   const parsed = scorePayloadSchema.safeParse(payload);
@@ -112,12 +146,19 @@ async function saveScore(payload: z.infer<typeof scorePayloadSchema>, status: Sc
         assignments: {
           where: { judgeId: scorer.id },
         },
+        judgeAbstentions: {
+          where: { judgeId: scorer.id },
+        },
       },
     }),
   ]);
 
   if (!team) {
     return { error: "Team not found." };
+  }
+
+  if (team.judgeAbstentions.length) {
+    return { error: "You have abstained from scoring this team." };
   }
 
   const competitionId = team.category?.competitionId;
@@ -385,4 +426,220 @@ export async function saveDraftAction(payload: z.infer<typeof scorePayloadSchema
 
 export async function submitScoreAction(payload: z.infer<typeof scorePayloadSchema>) {
   return saveScore(payload, ScoreStatus.SUBMITTED);
+}
+
+export async function setJudgeTeamAbstentionAction(payload: z.infer<typeof abstentionPayloadSchema>) {
+  const scorer = await requireScorer();
+  const parsed = abstentionPayloadSchema.safeParse(payload);
+
+  if (!parsed.success) {
+    return { error: "Invalid abstention request." };
+  }
+
+  const [settings, team] = await Promise.all([
+    prisma.settings.findUnique({ where: { id: "default" } }),
+    prisma.team.findUnique({
+      where: { id: parsed.data.teamId },
+      include: {
+        category: {
+          include: {
+            competition: true,
+            judgeAssignments: {
+              where: { judgeId: scorer.id },
+            },
+          },
+        },
+        assignments: {
+          where: { judgeId: scorer.id },
+        },
+      },
+    }),
+  ]);
+
+  if (!team || team.status !== "ACTIVE" || team.submissionStatus !== ApprovalStatus.APPROVED) {
+    return { error: "Approved team not found." };
+  }
+
+  const competitionId = team.category?.competitionId;
+  if (competitionId) {
+    const scorerStatus = await prisma.competitionScorer.findUnique({
+      where: {
+        competitionId_userId: {
+          competitionId,
+          userId: scorer.id,
+        },
+      },
+      select: { canScore: true },
+    });
+
+    if (!(scorerStatus?.canScore ?? scorer.role !== Role.ADMIN)) {
+      return { error: "You are not allowed to score this competition." };
+    }
+  }
+
+  if (
+    settings?.judgeScope === "ASSIGNED" &&
+    team.assignments.length === 0 &&
+    (team.category?.judgeAssignments.length ?? 0) === 0
+  ) {
+    return { error: "You are not assigned to this award category." };
+  }
+
+  const result = await withSqliteWriteRetry(() =>
+    prisma.$transaction(async (transaction) => {
+      if (!parsed.data.abstain) {
+        await transaction.judgeTeamAbstention.deleteMany({
+          where: { teamId: team.id, judgeId: scorer.id },
+        });
+
+        return { deletedScore: false };
+      }
+
+      const deletedScore = await transaction.score.deleteMany({
+        where: { teamId: team.id, judgeId: scorer.id },
+      });
+
+      await transaction.judgeTeamAbstention.upsert({
+        where: {
+          teamId_judgeId: {
+            teamId: team.id,
+            judgeId: scorer.id,
+          },
+        },
+        update: {},
+        create: {
+          teamId: team.id,
+          judgeId: scorer.id,
+        },
+      });
+
+      return { deletedScore: deletedScore.count > 0 };
+    }),
+  );
+
+  revalidatePath("/judge");
+  revalidatePath("/judge/teams");
+  revalidatePath(`/judge/teams/${team.id}`);
+  revalidatePath("/admin");
+  revalidatePath("/admin/comments");
+  revalidatePath("/admin/leaderboard");
+
+  return {
+    success: true,
+    abstained: parsed.data.abstain,
+    deletedScore: result.deletedScore,
+  };
+}
+
+export async function setManagedJudgeTeamAbstentionAction(
+  payload: z.infer<typeof managedAbstentionPayloadSchema>,
+) {
+  const manager = await requireAbstentionManager();
+  const parsed = managedAbstentionPayloadSchema.safeParse(payload);
+
+  if (!parsed.success) {
+    return { error: "Invalid managed abstention request." };
+  }
+
+  const [settings, judge, team] = await Promise.all([
+    prisma.settings.findUnique({ where: { id: "default" } }),
+    prisma.user.findUnique({
+      where: { id: parsed.data.judgeId },
+      select: { id: true, role: true, active: true },
+    }),
+    prisma.team.findUnique({
+      where: { id: parsed.data.teamId },
+      include: {
+        category: {
+          include: {
+            competition: true,
+            judgeAssignments: {
+              where: { judgeId: parsed.data.judgeId },
+            },
+          },
+        },
+        assignments: {
+          where: { judgeId: parsed.data.judgeId },
+        },
+      },
+    }),
+  ]);
+
+  if (!judge?.active || !canManageJudgeAbstention(manager.role, judge.role)) {
+    return { error: "You are not allowed to manage this judge." };
+  }
+
+  if (!team || team.status !== "ACTIVE" || team.submissionStatus !== ApprovalStatus.APPROVED) {
+    return { error: "Approved team not found." };
+  }
+
+  const competitionId = team.category?.competitionId;
+  if (competitionId) {
+    const scorerStatus = await prisma.competitionScorer.findUnique({
+      where: {
+        competitionId_userId: {
+          competitionId,
+          userId: judge.id,
+        },
+      },
+      select: { canScore: true },
+    });
+
+    if (!(scorerStatus?.canScore ?? judge.role !== Role.ADMIN)) {
+      return { error: "This judge is not allowed to score this competition." };
+    }
+  }
+
+  if (
+    settings?.judgeScope === "ASSIGNED" &&
+    team.assignments.length === 0 &&
+    (team.category?.judgeAssignments.length ?? 0) === 0
+  ) {
+    return { error: "This judge is not assigned to this award category." };
+  }
+
+  const result = await withSqliteWriteRetry(() =>
+    prisma.$transaction(async (transaction) => {
+      if (!parsed.data.abstain) {
+        await transaction.judgeTeamAbstention.deleteMany({
+          where: { teamId: team.id, judgeId: judge.id },
+        });
+
+        return { deletedScore: false };
+      }
+
+      const deletedScore = await transaction.score.deleteMany({
+        where: { teamId: team.id, judgeId: judge.id },
+      });
+
+      await transaction.judgeTeamAbstention.upsert({
+        where: {
+          teamId_judgeId: {
+            teamId: team.id,
+            judgeId: judge.id,
+          },
+        },
+        update: {},
+        create: {
+          teamId: team.id,
+          judgeId: judge.id,
+        },
+      });
+
+      return { deletedScore: deletedScore.count > 0 };
+    }),
+  );
+
+  revalidatePath("/judge");
+  revalidatePath("/judge/teams");
+  revalidatePath(`/judge/teams/${team.id}`);
+  revalidatePath("/admin");
+  revalidatePath("/admin/comments");
+  revalidatePath("/admin/leaderboard");
+
+  return {
+    success: true,
+    abstained: parsed.data.abstain,
+    deletedScore: result.deletedScore,
+  };
 }

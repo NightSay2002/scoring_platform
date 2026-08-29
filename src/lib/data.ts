@@ -42,6 +42,7 @@ const teamInclude = {
       judge: true,
     },
   },
+  judgeAbstentions: true,
 } satisfies Prisma.TeamInclude;
 
 type TeamWithRelations = Prisma.TeamGetPayload<{ include: typeof teamInclude }>;
@@ -60,7 +61,7 @@ type DetailedResultExportRow = {
   judgeName: string;
   judgeRole: Role;
   judgeExpected: string;
-  judgeStatus: ScoreStatus | "PENDING";
+  judgeStatus: ScoreStatus | "PENDING" | "ABSTAINED";
   judgeTotalScore: number | string;
   judgeComment: string;
   judgeUpdatedAt: string;
@@ -211,8 +212,12 @@ function getAllVisibleJudgeIds(
   team: TeamWithRelations,
   scoringParticipants: ScoringParticipant[],
 ) {
+  const abstainedJudgeIds = new Set(team.judgeAbstentions.map((abstention) => abstention.judgeId));
+
   if (settings?.judgeScope !== "ASSIGNED") {
-    return scoringParticipants.map((participant) => participant.id);
+    return scoringParticipants
+      .map((participant) => participant.id)
+      .filter((judgeId) => !abstainedJudgeIds.has(judgeId));
   }
 
   const enabledParticipantIds = new Set(scoringParticipants.map((participant) => participant.id));
@@ -224,7 +229,9 @@ function getAllVisibleJudgeIds(
     .map((assignment) => assignment.judgeId)
     .filter((judgeId) => enabledParticipantIds.has(judgeId));
 
-  return Array.from(new Set([...categoryJudgeIds, ...assignedJudgeIds]));
+  return Array.from(new Set([...categoryJudgeIds, ...assignedJudgeIds])).filter(
+    (judgeId) => !abstainedJudgeIds.has(judgeId),
+  );
 }
 
 function computeTeamMetrics(
@@ -390,10 +397,8 @@ export async function getAdminDashboardData() {
   ).length;
   const approvedCount = approvedTeams.length;
 
-  const submittedScores = approvedTeams.reduce((sum, team) => sum + getSubmittedScores(team).length, 0);
-  const expectedScores = approvedTeams.reduce((sum, team) => {
-    return sum + getAllVisibleJudgeIds(settings, team, scoringParticipants).length;
-  }, 0);
+  const submittedScores = rankedRows.reduce((sum, team) => sum + team.submittedCount, 0);
+  const expectedScores = rankedRows.reduce((sum, team) => sum + team.expectedCount, 0);
 
   const judgeProgress = judges.map((judge) => {
     const judgeCanScore = canUserScoreCompetition(scoringStatuses, judge.id, activeCompetitionId, judge.role);
@@ -407,16 +412,22 @@ export async function getAdminDashboardData() {
               team.category?.judgeAssignments.some((assignment) => assignment.judgeId === judge.id),
           )
         : approvedTeams;
-    const submittedCount = judge.scores.filter((score) => score.status === ScoreStatus.SUBMITTED || score.status === ScoreStatus.EDITED).length;
-    const draftCount = judge.scores.filter((score) => score.status === ScoreStatus.DRAFT).length;
+    const activeApprovedTeams = visibleApprovedTeams.filter(
+      (team) => !team.judgeAbstentions.some((abstention) => abstention.judgeId === judge.id),
+    );
+    const activeTeamIds = new Set(activeApprovedTeams.map((team) => team.id));
+    const submittedCount = judge.scores.filter(
+      (score) => activeTeamIds.has(score.teamId) && (score.status === ScoreStatus.SUBMITTED || score.status === ScoreStatus.EDITED),
+    ).length;
+    const draftCount = judge.scores.filter((score) => activeTeamIds.has(score.teamId) && score.status === ScoreStatus.DRAFT).length;
 
     return {
       id: judge.id,
       name: judge.name,
-      assignedTeams: visibleApprovedTeams.length,
+      assignedTeams: activeApprovedTeams.length,
       submittedCount,
       draftCount,
-      pendingCount: Math.max(visibleApprovedTeams.length - submittedCount, 0),
+      pendingCount: Math.max(activeApprovedTeams.length - submittedCount, 0),
       lastActivity: judge.scores[0]?.updatedAt ?? judge.lastLoginAt ?? judge.updatedAt,
     };
   });
@@ -995,6 +1006,9 @@ export async function getJudgeDashboardData(userId: string) {
         assignments: {
           where: { judgeId: userId },
         },
+        judgeAbstentions: {
+          where: { judgeId: userId },
+        },
       },
       orderBy: [{ category: { displayOrder: "asc" } }, { teamCode: "asc" }],
     }),
@@ -1019,11 +1033,12 @@ export async function getJudgeDashboardData(userId: string) {
         ? scorableTeams.filter((team) => team.assignments.length > 0 || (team.category?.judgeAssignments.length ?? 0) > 0)
         : scorableTeams
   ).slice().sort(compareTeamCode);
-  const visibleTeamIds = new Set(visibleTeams.map((team) => team.id));
+  const activeVisibleTeams = visibleTeams.filter((team) => team.judgeAbstentions.length === 0);
+  const visibleTeamIds = new Set(activeVisibleTeams.map((team) => team.id));
   const visibleScores = judge.scores.filter((score) => visibleTeamIds.has(score.teamId));
   const submittedCount = visibleScores.filter((score) => score.status === ScoreStatus.SUBMITTED || score.status === ScoreStatus.EDITED).length;
   const draftCount = visibleScores.filter((score) => score.status === ScoreStatus.DRAFT).length;
-  const completionRate = visibleTeams.length ? round((submittedCount / visibleTeams.length) * 100, 0) : 0;
+  const completionRate = activeVisibleTeams.length ? round((submittedCount / activeVisibleTeams.length) * 100, 0) : 0;
   const competitions = Array.from(
     new Map(
       visibleTeams
@@ -1073,15 +1088,20 @@ export async function getJudgeDashboardData(userId: string) {
       categoryId: team.category?.id ?? "",
       categoryName: team.category?.name ?? "Uncategorized",
       projectTitle: team.projectTitle,
-      status: (team.scores[0]?.status ?? "PENDING") as ScoreStatus | "PENDING",
+      status: (team.judgeAbstentions.length ? "ABSTAINED" : team.scores[0]?.status ?? "PENDING") as
+        | ScoreStatus
+        | "PENDING"
+        | "ABSTAINED",
       score: round(team.scores[0]?.weightedScore ?? 0),
-      updatedAt: team.scores[0]?.updatedAt ?? team.updatedAt,
+      updatedAt: team.judgeAbstentions[0]?.createdAt ?? team.scores[0]?.updatedAt ?? team.updatedAt,
+      isAbstained: team.judgeAbstentions.length > 0,
+      hasScore: team.scores.length > 0,
     })),
     stats: {
-      assignedCount: visibleTeams.length,
+      assignedCount: activeVisibleTeams.length,
       submittedCount,
       draftCount,
-      pendingCount: Math.max(visibleTeams.length - submittedCount, 0),
+      pendingCount: Math.max(activeVisibleTeams.length - submittedCount, 0),
       completionRate,
     },
     competitions,
@@ -1092,6 +1112,102 @@ export async function getJudgeDashboardData(userId: string) {
 
 export async function getJudgeTeamsData(userId: string) {
   return getJudgeDashboardData(userId);
+}
+
+export async function getManagedJudgeAbstentionData(managerRole: Role) {
+  if (managerRole !== Role.ADMIN && managerRole !== Role.CHIEF_JUDGE) {
+    return null;
+  }
+
+  const manageableRoles = managerRole === Role.ADMIN ? [Role.CHIEF_JUDGE, Role.JUDGE] : [Role.JUDGE];
+  const [settings, judges, teams, scoringStatuses] = await Promise.all([
+    prisma.settings.findUnique({ where: { id: "default" } }),
+    prisma.user.findMany({
+      where: {
+        active: true,
+        role: { in: manageableRoles },
+      },
+      select: { id: true, name: true, role: true },
+      orderBy: [{ role: "asc" }, { name: "asc" }],
+    }),
+    prisma.team.findMany({
+      where: {
+        status: "ACTIVE",
+        submissionStatus: ApprovalStatus.APPROVED,
+      },
+      select: {
+        id: true,
+        teamCode: true,
+        teamName: true,
+        projectTitle: true,
+        category: {
+          select: {
+            id: true,
+            name: true,
+            competitionId: true,
+            competition: {
+              select: { id: true, name: true },
+            },
+            judgeAssignments: {
+              select: { judgeId: true },
+            },
+          },
+        },
+        assignments: {
+          select: { judgeId: true },
+        },
+        scores: {
+          select: { judgeId: true, status: true, weightedScore: true },
+        },
+        judgeAbstentions: {
+          select: { judgeId: true },
+        },
+      },
+      orderBy: { teamCode: "asc" },
+    }),
+    prisma.competitionScorer.findMany({
+      select: { competitionId: true, userId: true, canScore: true },
+    }),
+  ]);
+
+  return {
+    judges: judges.map((judge) => ({
+      id: judge.id,
+      name: judge.name,
+      role: judge.role === Role.CHIEF_JUDGE ? Role.CHIEF_JUDGE : Role.JUDGE,
+      teams: teams
+        .filter((team) => {
+          if (!canUserScoreCompetition(scoringStatuses, judge.id, team.category?.competitionId, judge.role)) {
+            return false;
+          }
+
+          return settings?.judgeScope !== "ASSIGNED"
+            || team.assignments.some((assignment) => assignment.judgeId === judge.id)
+            || (team.category?.judgeAssignments.some((assignment) => assignment.judgeId === judge.id) ?? false);
+        })
+        .map((team) => {
+          const score = team.scores.find((entry) => entry.judgeId === judge.id);
+          const isAbstained = team.judgeAbstentions.some((entry) => entry.judgeId === judge.id);
+
+          return {
+            id: team.id,
+            teamCode: team.teamCode,
+            teamName: team.teamName,
+            projectTitle: team.projectTitle,
+            competitionId: team.category?.competitionId ?? "",
+            competitionName: team.category?.competition.name ?? "Uncategorized",
+            categoryName: team.category?.name ?? "Uncategorized",
+            status: (isAbstained ? "ABSTAINED" : score?.status ?? "PENDING") as
+              | ScoreStatus
+              | "PENDING"
+              | "ABSTAINED",
+            score: round(score?.weightedScore ?? 0),
+            isAbstained,
+            hasScore: Boolean(score),
+          };
+        }),
+    })),
+  };
 }
 
 export async function getJudgeScoringPageData(userId: string, teamId: string, role?: Role) {
@@ -1126,6 +1242,10 @@ export async function getJudgeScoringPageData(userId: string, teamId: string, ro
             status: true,
           },
         },
+        judgeAbstentions: {
+          where: { judgeId: userId },
+          select: { id: true },
+        },
       },
       orderBy: { teamCode: "asc" },
     }),
@@ -1141,6 +1261,9 @@ export async function getJudgeScoringPageData(userId: string, teamId: string, ro
           },
         },
         assignments: {
+          where: { judgeId: userId },
+        },
+        judgeAbstentions: {
           where: { judgeId: userId },
         },
         scores: {
@@ -1180,6 +1303,10 @@ export async function getJudgeScoringPageData(userId: string, teamId: string, ro
     return null;
   }
 
+  if (team.judgeAbstentions.length) {
+    return null;
+  }
+
   const effectiveRole = role ?? Role.JUDGE;
   const canScoreCompetition = canUserScoreCompetition(scoringStatuses, userId, team.category?.competitionId, effectiveRole);
 
@@ -1198,7 +1325,8 @@ export async function getJudgeScoringPageData(userId: string, teamId: string, ro
   });
 
   const isChiefJudge = effectiveRole === Role.ADMIN || effectiveRole === Role.CHIEF_JUDGE;
-  const scorableAllTeams = allTeams.filter((entry) =>
+  const nonAbstainedAllTeams = allTeams.filter((entry) => entry.judgeAbstentions.length === 0);
+  const scorableAllTeams = nonAbstainedAllTeams.filter((entry) =>
     canUserScoreCompetition(scoringStatuses, userId, entry.category?.competitionId, effectiveRole),
   );
   const targetIsAssigned = team.assignments.length > 0 || (team.category?.judgeAssignments.length ?? 0) > 0;
@@ -1212,7 +1340,7 @@ export async function getJudgeScoringPageData(userId: string, teamId: string, ro
 
   const visibleTeams = (
     isChiefJudge
-      ? allTeams
+      ? nonAbstainedAllTeams
       : settings?.judgeScope === "ALL"
         ? scorableAllTeams
         : scorableAllTeams.filter(
@@ -1507,6 +1635,9 @@ export async function getExportData(competitionId?: string) {
       const expectedJudgeIds = getAllVisibleJudgeIds(settings, team, enabledParticipants);
       const expectedJudgeIdSet = new Set(expectedJudgeIds);
       const scoreByJudgeId = new Map(team.scores.map((score) => [score.judgeId, score]));
+      const abstentionByJudgeId = new Map(
+        team.judgeAbstentions.map((abstention) => [abstention.judgeId, abstention]),
+      );
       const participantById = new Map(enabledParticipants.map((participant) => [participant.id, participant]));
 
       for (const score of team.scores) {
@@ -1525,6 +1656,10 @@ export async function getExportData(competitionId?: string) {
         .sort((left, right) => left.name.localeCompare(right.name, "en", { sensitivity: "base" }))
         .flatMap((participant): DetailedResultExportRow[] => {
           const score = scoreByJudgeId.get(participant.id);
+          const abstention = abstentionByJudgeId.get(participant.id);
+          const judgeStatus: DetailedResultExportRow["judgeStatus"] = abstention
+            ? "ABSTAINED"
+            : score?.status ?? "PENDING";
           const scoreItemsByCriterionId = new Map(score?.items.map((item) => [item.criterionId, item]) ?? []);
           const criteriaById = new Map(teamCriteria.map((criterion) => [criterion.id, criterion]));
 
@@ -1548,10 +1683,10 @@ export async function getExportData(competitionId?: string) {
             judgeName: participant.name,
             judgeRole: participant.role,
             judgeExpected: expectedJudgeIdSet.has(participant.id) ? "Yes" : "No",
-            judgeStatus: (score?.status ?? "PENDING") as ScoreStatus | "PENDING",
+            judgeStatus,
             judgeTotalScore: score?.weightedScore ?? "",
             judgeComment: score?.comment ?? "",
-            judgeUpdatedAt: score?.updatedAt.toISOString() ?? "",
+            judgeUpdatedAt: abstention?.createdAt.toISOString() ?? score?.updatedAt.toISOString() ?? "",
           };
 
           if (!criteriaForRows.length) {

@@ -86,16 +86,24 @@ export default async function JudgeDashboardPage() {
                       <div className="text-xs text-slate-500">{team.categoryName}</div>
                     </TD>
                     <TD>
-                      <Badge tone={team.status === "SUBMITTED" ? "green" : team.status === "DRAFT" ? "amber" : team.status === "EDITED" ? "blue" : "slate"}>
-                        {team.status === "PENDING" ? common.statuses.pending : messages.common.statuses[team.status.toLowerCase() as "draft" | "submitted" | "edited"]}
+                      <Badge tone={team.status === "SUBMITTED" ? "green" : team.status === "DRAFT" ? "amber" : team.status === "EDITED" ? "blue" : team.status === "ABSTAINED" ? "rose" : "slate"}>
+                        {team.status === "PENDING"
+                          ? common.statuses.pending
+                          : team.status === "ABSTAINED"
+                            ? common.statuses.abstained
+                            : messages.common.statuses[team.status.toLowerCase() as "draft" | "submitted" | "edited"]}
                       </Badge>
                     </TD>
                     <TD>{team.score.toFixed(2)}</TD>
                     <TD>{formatRelativeTime(team.updatedAt, locale)}</TD>
                     <TD>
-                      <Link href={`/judge/teams/${team.id}`} className="text-sm font-medium text-sky-700">
-                        {team.status === "PENDING" ? t.startScoring : t.open}
-                      </Link>
+                      {team.isAbstained ? (
+                        <span className="text-sm text-slate-400">—</span>
+                      ) : (
+                        <Link href={`/judge/teams/${team.id}`} className="text-sm font-medium text-sky-700">
+                          {team.status === "PENDING" ? t.startScoring : t.open}
+                        </Link>
+                      )}
                     </TD>
                   </tr>
                 ))}
